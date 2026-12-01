@@ -1,0 +1,14 @@
+# données téléchargées (trop lourdes pour Git)
+data/*
+
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.idea/
+.vscode/
+
+# documentation gardée en local
+README.md
+**/README.md
