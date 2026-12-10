@@ -86,5 +86,49 @@ services:
       - ./data:/data:ro
     restart: on-failure
 
+  # ------------------------------------------------------------------
+  # Partie 2 : Data Lake MinIO (zones bronze / silver / gold)
+  # ------------------------------------------------------------------
+
+  minio:
+    # l'image officielle minio/minio n'existe plus sur Docker Hub : fork communautaire
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    container_name: il08-minio
+    hostname: minio
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"          # API S3 (utilisée par Spark)
+      - "9001:9001"          # console web : http://localhost:9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  minio-init:
+    # crée une seule fois les trois buckets du lac, puis s'arrête
+    image: pgsty/mc:RELEASE.2026-12-07T07-00-00Z
+    container_name: il08-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set lac http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing lac/bronze lac/silver lac/gold
+        mc ls lac
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    restart: "no"
+
 volumes:
   kafka-data:
+  minio-data:
