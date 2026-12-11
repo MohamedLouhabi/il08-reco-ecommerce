@@ -152,9 +152,28 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
       INTERVALLE_BRONZE: ${INTERVALLE_BRONZE:-30 seconds}
+      INTERVALLE_SILVER: ${INTERVALLE_SILVER:-1 minute}
       MAX_OFFSETS_PAR_LOT: ${MAX_OFFSETS_PAR_LOT:-50000}
     ports:
       - "4040:4040"          # interface Spark du job Bronze : http://localhost:4040
+    restart: on-failure
+ 
+  # ------------------------------------------------------------------
+  # Partie 2 : Bronze -> Silver (table Hudi « interactions », upsert sur event_id)
+  # ------------------------------------------------------------------
+ 
+  spark-silver:
+    image: il08-lakehouse
+    pull_policy: never       # image construite par spark-bronze : ne pas la chercher sur Docker Hub
+    container_name: spark-silver
+    command: ["spark-submit", "--master", "local[2]", "--driver-memory", "${SPARK_MEMOIRE:-1g}",
+              "jobs/bronze_vers_silver.py"]
+    depends_on:
+      spark-bronze:
+        condition: service_started
+    environment: *env-lakehouse
+    ports:
+      - "4041:4040"          # interface Spark du job Silver : http://localhost:4041
     restart: on-failure
  
 volumes:
