@@ -90,10 +90,6 @@ def test_tables_gold(spark):
         message(event_id="3", user_id="u1", item_id="p2", event_type="purchase", order_id="o1", price=1.0),
         message(event_id="4", user_id="u2", item_id="p1", event_type="view"),
     ]))
-    pop = {r.item_id: r for r in svg.produits_populaires(valides).collect()}
-    assert pop["p1"].nb_vues == 2 and pop["p1"].nb_achats == 1 and pop["p1"].rang == 1
-    assert pop["p1"].taux_conversion == 0.5 and pop["p1"].chiffre_affaires == 4.0
- 
     scores = {r.cle: r.score for r in svg.scores_utilisateur_produit(valides).collect()}
     assert scores == {"u1|p1": 6.0, "u1|p2": 5.0, "u2|p1": 1.0}
  

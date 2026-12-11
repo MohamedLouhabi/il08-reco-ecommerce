@@ -7,7 +7,7 @@
   python explorer_hudi.py time-travel --instant I    état de la table à l'instant I (historique)
   python explorer_hudi.py demo-upsert                prouve qu'un upsert modifie sans dupliquer (table de démo)
  
---table accepte « silver » (défaut) ou le nom d'une table Gold (ex. produits_populaires).
+--table accepte « silver » (défaut) ou le nom d'une table Gold (ex. paniers).
 """
 import argparse
 from datetime import datetime, timezone
@@ -18,8 +18,10 @@ import commun
  
 COLONNES_HUDI = ["_hoodie_commit_time", "_hoodie_commit_seqno", "_hoodie_record_key",
                  "_hoodie_partition_path", "_hoodie_file_name"]
-TABLES_GOLD = ["produits_populaires", "activite_journaliere", "scores_utilisateur_produit", "paniers",
-               "recommandations_client", "regles_association"]
+# partie 2 : tables d'entrée du ML ; partie 3 : indicateurs Spark SQL et résultats MLlib
+TABLES_GOLD = ["scores_utilisateur_produit", "paniers",
+               "produits_populaires", "activite_quotidienne", "recommandations_client",
+               "regles_association", "produits_associes", "metriques_modeles"]
  
  
 def instant_maintenant():
@@ -68,9 +70,9 @@ def etat(spark, _):
         else:
             print("%-28s (pas encore créée)" % t)
     if commun.table_existe(spark, chemin("produits_populaires")):
-        print("\nTop 10 des produits :")
+        print("\nTop 10 des produits (table calculée par la partie 3) :")
         (commun.lire_hudi(spark, chemin("produits_populaires")).orderBy("rang")
-         .select("rang", "item_id", "nb_vues", "nb_ajouts_panier", "nb_achats", "chiffre_affaires", "taux_conversion")
+         .select("rang", "item_id", "source", "nb_vues", "nb_paniers", "nb_achats", "chiffre_affaires")
          .show(10, False))
  
  

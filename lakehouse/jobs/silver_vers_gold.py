@@ -22,43 +22,6 @@ import commun
 log = logging.getLogger("silver_vers_gold")
  
  
-def produits_populaires(silver):
-    """Requête Spark SQL : popularité de chaque produit."""
-    silver.createOrReplaceTempView("interactions")
-    return silver.sparkSession.sql("""
-        SELECT item_id,
-               first(source)                                                  AS source,
-               sum(CASE WHEN event_type = 'view'      THEN 1 ELSE 0 END)      AS nb_vues,
-               sum(CASE WHEN event_type = 'addtocart' THEN 1 ELSE 0 END)      AS nb_ajouts_panier,
-               sum(CASE WHEN event_type = 'purchase'  THEN 1 ELSE 0 END)      AS nb_achats,
-               count(DISTINCT user_id)                                        AS nb_clients,
-               sum(CASE WHEN event_type = 'purchase' THEN quantity ELSE 0 END) AS quantite_vendue,
-               round(coalesce(sum(montant), 0), 2)                            AS chiffre_affaires,
-               max(event_time)                                                AS derniere_interaction
-        FROM interactions
-        GROUP BY item_id
-    """).selectExpr(
-        "*",
-        # taux de conversion vue -> achat (Retailrocket uniquement : Online Retail ne contient que des achats)
-        "CASE WHEN nb_vues > 0 THEN round(nb_achats / nb_vues, 4) END AS taux_conversion",
-        "dense_rank() OVER (ORDER BY nb_achats DESC, nb_ajouts_panier DESC, nb_vues DESC) AS rang",
-        "current_timestamp() AS calcule_le",
-    )
- 
- 
-def activite_journaliere(silver):
-    return (silver.groupBy("event_date", "source")
-            .agg(F.count("*").alias("nb_evenements"),
-                 F.sum(F.when(F.col("event_type") == "view", 1).otherwise(0)).alias("nb_vues"),
-                 F.sum(F.when(F.col("event_type") == "addtocart", 1).otherwise(0)).alias("nb_ajouts_panier"),
-                 F.sum(F.when(F.col("event_type") == "purchase", 1).otherwise(0)).alias("nb_achats"),
-                 F.countDistinct("user_id").alias("utilisateurs_actifs"),
-                 F.countDistinct("order_id").alias("nb_commandes"),
-                 F.round(F.coalesce(F.sum("montant"), F.lit(0.0)), 2).alias("chiffre_affaires"))
-            .withColumn("cle", F.concat_ws("|", F.col("event_date").cast("string"), "source"))
-            .withColumn("calcule_le", F.current_timestamp()))
- 
- 
 def scores_utilisateur_produit(silver):
     return (silver.groupBy("user_id", "item_id")
             .agg(F.sum("score_implicite").alias("score"),
@@ -85,8 +48,6 @@ def paniers(silver):
  
 TABLES = {
     # nom : (fonction, clé d'upsert)
-    "produits_populaires": (produits_populaires, "item_id"),
-    "activite_journaliere": (activite_journaliere, "cle"),
     "scores_utilisateur_produit": (scores_utilisateur_produit, "cle"),
     "paniers": (paniers, "order_id"),
 }
