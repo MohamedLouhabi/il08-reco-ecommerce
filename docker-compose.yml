@@ -1,9 +1,9 @@
 # Plateforme IL-08 : recommandation de produits e-commerce.
 # Partie 1 (sources et ingestion Kafka). Les autres services (MinIO, Spark, Airflow, Streamlit)
 # s'ajoutent dans ce même fichier.
-
+ 
 services:
-
+ 
   kafka:
     image: apache/kafka:3.9.0
     container_name: kafka
@@ -33,7 +33,7 @@ services:
       timeout: 10s
       retries: 12
       start_period: 15s
-
+ 
   kafka-init:
     image: apache/kafka:3.9.0
     container_name: kafka-init
@@ -52,7 +52,7 @@ services:
         $$K --bootstrap-server kafka:29092 --describe --topic ${TOPIC_INTERACTIONS:-interactions}
         $$K --bootstrap-server kafka:29092 --describe --topic ${TOPIC_REJETS:-interactions_rejets}
     restart: "no"
-
+ 
   kafka-ui:
     image: kafbat/kafka-ui:v1.1.0
     container_name: kafka-ui
@@ -64,7 +64,7 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-
+ 
   producteur:
     build: ./producteur
     container_name: producteur
@@ -85,11 +85,11 @@ services:
     volumes:
       - ./data:/data:ro
     restart: on-failure
-
+ 
   # ------------------------------------------------------------------
   # Partie 2 : Data Lake MinIO (zones bronze / silver / gold)
   # ------------------------------------------------------------------
-
+ 
   minio:
     # l'image officielle minio/minio n'existe plus sur Docker Hub : fork communautaire
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
@@ -109,7 +109,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-
+ 
   minio-init:
     # crée une seule fois les trois buckets du lac, puis s'arrête
     image: pgsty/mc:RELEASE.2026-12-07T07-00-00Z
@@ -128,14 +128,77 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
     restart: "no"
-
+ 
+  # ------------------------------------------------------------------
+  # Partie 2 : consommateur Spark Structured Streaming Kafka -> Bronze
+  # ------------------------------------------------------------------
+ 
+  spark-bronze:
+    build: ./lakehouse
+    image: il08-lakehouse
+    container_name: spark-bronze
+    command: ["spark-submit", "--master", "local[2]", "--driver-memory", "${SPARK_MEMOIRE:-1g}",
+              "jobs/kafka_vers_bronze.py"]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    environment: &env-lakehouse
+      KAFKA_BOOTSTRAP: kafka:29092
+      TOPIC_INTERACTIONS: ${TOPIC_INTERACTIONS:-interactions}
+      TOPIC_REJETS: ${TOPIC_REJETS:-interactions_rejets}
+      S3_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      INTERVALLE_BRONZE: ${INTERVALLE_BRONZE:-30 seconds}
+      INTERVALLE_SILVER: ${INTERVALLE_SILVER:-1 minute}
+      MAX_OFFSETS_PAR_LOT: ${MAX_OFFSETS_PAR_LOT:-50000}
+    ports:
+      - "4040:4040"          # interface Spark du job Bronze : http://localhost:4040
+    restart: on-failure
+ 
+  # ------------------------------------------------------------------
+  # Partie 2 : Bronze -> Silver (table Hudi « interactions », upsert sur event_id)
+  # ------------------------------------------------------------------
+ 
+  spark-silver:
+    image: il08-lakehouse
+    pull_policy: never       # image construite par spark-bronze : ne pas la chercher sur Docker Hub
+    container_name: spark-silver
+    command: ["spark-submit", "--master", "local[2]", "--driver-memory", "${SPARK_MEMOIRE:-1g}",
+              "jobs/bronze_vers_silver.py"]
+    depends_on:
+      spark-bronze:
+        condition: service_started
+    environment: *env-lakehouse
+    ports:
+      - "4041:4040"          # interface Spark du job Silver : http://localhost:4041
+    restart: on-failure
+ 
+  # ------------------------------------------------------------------
+  # Partie 2 : Silver -> Gold (job batch, lancé à la main ou par le DAG Airflow)
+  #   docker compose run --rm spark-gold
+  # ------------------------------------------------------------------
+ 
+  spark-gold:
+    image: il08-lakehouse
+    pull_policy: never       # image construite par spark-bronze
+    profiles: ["batch"]      # pas démarré par « docker compose up »
+    command: ["spark-submit", "--master", "local[2]", "--driver-memory", "${SPARK_MEMOIRE:-1g}",
+              "jobs/silver_vers_gold.py"]
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment: *env-lakehouse
+ 
   # ------------------------------------------------------------------
   # Partie 3 : traitements Spark (Spark SQL + MLlib ALS / FPGrowth) -> zone Gold
   # Job batch : ne démarre pas avec « up », se lance à la demande ou depuis Airflow :
   #   docker compose run --rm spark-traitements                    (toutes les étapes)
   #   docker compose run --rm spark-traitements als                (une seule étape)
   # ------------------------------------------------------------------
-
+ 
   lakehouse-image:
     # construit seulement l'image commune de la partie 2 (base de spark-traitements), sans la modifier
     build: ./lakehouse
@@ -143,7 +206,7 @@ services:
     container_name: il08-lakehouse-image
     entrypoint: ["true"]                 # rien à exécuter : le service sert uniquement à construire l'image
     restart: "no"
-
+ 
   spark-traitements:
     build:
       context: ./traitements
@@ -174,7 +237,8 @@ services:
       ALS_EVALUER: ${ALS_EVALUER:-true}
       FP_CONFIANCE_MIN: ${FP_CONFIANCE_MIN:-0.2}
     restart: "no"
-
+ 
 volumes:
   kafka-data:
   minio-data:
+ 
