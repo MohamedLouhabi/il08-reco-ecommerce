@@ -9,6 +9,3 @@ __pycache__/
 .idea/
 .vscode/
 
-# documentation gardée en local
-README.md
-**/README.md
