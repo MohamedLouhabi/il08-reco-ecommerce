@@ -129,6 +129,52 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
     restart: "no"
 
+  # ------------------------------------------------------------------
+  # Partie 3 : traitements Spark (Spark SQL + MLlib ALS / FPGrowth) -> zone Gold
+  # Job batch : ne démarre pas avec « up », se lance à la demande ou depuis Airflow :
+  #   docker compose run --rm spark-traitements                    (toutes les étapes)
+  #   docker compose run --rm spark-traitements als                (une seule étape)
+  # ------------------------------------------------------------------
+
+  lakehouse-image:
+    # construit seulement l'image commune de la partie 2 (base de spark-traitements), sans la modifier
+    build: ./lakehouse
+    image: il08-lakehouse
+    container_name: il08-lakehouse-image
+    entrypoint: ["true"]                 # rien à exécuter : le service sert uniquement à construire l'image
+    restart: "no"
+
+  spark-traitements:
+    build:
+      context: ./traitements
+      additional_contexts:
+        lakehouse: service:lakehouse-image   # FROM lakehouse = image de la partie 2
+    image: il08-traitements
+    container_name: il08-spark-traitements
+    profiles: ["traitements"]
+    depends_on:
+      lakehouse-image:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    command: ["tout"]
+    environment:
+      SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-3g}
+      S3_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      KAFKA_BOOTSTRAP: kafka:29092
+      TOPIC_INTERACTIONS: ${TOPIC_INTERACTIONS:-interactions}
+      SOURCE_INTERACTIONS: ${SOURCE_INTERACTIONS:-auto}
+      ALS_RANG: ${ALS_RANG:-20}
+      ALS_ITERATIONS: ${ALS_ITERATIONS:-10}
+      ALS_MIN_PRODUITS_CLIENT: ${ALS_MIN_PRODUITS_CLIENT:-2}
+      ALS_EVALUER: ${ALS_EVALUER:-true}
+      FP_CONFIANCE_MIN: ${FP_CONFIANCE_MIN:-0.2}
+    restart: "no"
+
 volumes:
   kafka-data:
   minio-data:
