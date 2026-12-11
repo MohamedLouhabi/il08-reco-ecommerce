@@ -176,6 +176,22 @@ services:
       - "4041:4040"          # interface Spark du job Silver : http://localhost:4041
     restart: on-failure
  
+  # ------------------------------------------------------------------
+  # Partie 2 : Silver -> Gold (job batch, lancé à la main ou par le DAG Airflow)
+  #   docker compose run --rm spark-gold
+  # ------------------------------------------------------------------
+ 
+  spark-gold:
+    image: il08-lakehouse
+    pull_policy: never       # image construite par spark-bronze
+    profiles: ["batch"]      # pas démarré par « docker compose up »
+    command: ["spark-submit", "--master", "local[2]", "--driver-memory", "${SPARK_MEMOIRE:-1g}",
+              "jobs/silver_vers_gold.py"]
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment: *env-lakehouse
+ 
 volumes:
   kafka-data:
   minio-data:
