@@ -1,0 +1,296 @@
+# IL-08 · Recommandation de produits e-commerce
+
+Projet Big Data, filière IL, groupe de 4 étudiants. Un site marchand veut suggérer des produits pertinents : on
+exploite l'historique de navigation et d'achat pour produire des recommandations par client et des règles
+« souvent achetés ensemble ».
+
+Chaîne de données (architecture commune imposée) :
+
+```
+Sources (Retailrocket, Online Retail II)
+   │  producteur Python
+   ▼
+Kafka : topic interactions ──► Data Lake MinIO : zone Bronze (brut)
+                                   │  Spark Structured Streaming
+                                   ▼
+                     Lakehouse Hudi : zone Silver (nettoyé, upsert)
+                                   │  Spark SQL + MLlib (ALS, FPGrowth)
+                                   ▼
+                     Lakehouse Hudi : zone Gold (recommandations, règles, popularité)
+                                   │
+                                   ▼
+                          Tableau de bord Streamlit
+
+Orchestration : Airflow (DAG quotidien)  ·  Déploiement : un seul docker-compose.yml
+```
+
+## Répartition du travail
+
+Répartition conseillée par le professeur (une couche par étudiant ; Docker Compose et l'intégration finale sont
+faits ensemble).
+
+| Étudiant | Partie | Membre | Dossier | État |
+|---|---|---|---|---|
+| 1 | Sources de données et ingestion Kafka | Mohamed LOUHABI | `producteur/`, services `kafka`, `kafka-init`, `kafka-ui`, `producteur` | Terminé |
+| 2 | Data Lake et Lakehouse Hudi | Maryam OUBLAL | `lakehouse/`, services `minio`, `minio-init` | En cours : MinIO et image Spark/Hudi prêts, job Kafka → Bronze → Silver à faire |
+| 3 | Traitements Spark (SQL, DataFrames, MLlib) | Marouane DAGANA | `traitements/`, service `spark-traitements` | Terminé : produits populaires, ALS, FPGrowth → Gold |
+| 4 | Orchestration Airflow et tableau de bord | à compléter | à venir | À faire |
+
+Règles de travail en groupe :
+
+- un seul dépôt Git ; chaque membre pousse avec **son propre compte** (la contribution est notée) ;
+- chacun travaille sur sa branche (`partie2-lakehouse`, `partie3-spark`...) puis ouvre une pull request vers `main` ;
+- tous les services sont ajoutés au même `docker-compose.yml` ;
+- les données et le fichier `.env` ne sont jamais poussés.
+
+## Arborescence
+
+```
+il08-reco-ecommerce/
+├── docker-compose.yml        # toute la plateforme
+├── .env.example              # variables à copier dans .env
+├── data/                     # jeux de données (non versionnés, voir plus bas)
+├── producteur/               # partie 1 : rejeu des données vers Kafka
+│   ├── producteur.py
+│   ├── sources.py            # conversion vers le format commun + rejets
+│   ├── verifier_flux.py      # consommateur de contrôle
+│   ├── tests/
+│   └── Dockerfile
+├── lakehouse/                # partie 2 : image Spark 3.5 + Hudi + S3A + Kafka
+│   ├── jobs/commun.py        # session Spark, chemins des zones, schéma, fonctions Hudi
+│   ├── jobs/verifier_installation.py
+│   ├── conf/
+│   └── Dockerfile
+└── traitements/              # partie 3 : Spark SQL + MLlib, écriture de la zone Gold
+    ├── jobs/lancer_traitements.py   # point d'entrée (étapes populaires, als, fpgrowth)
+    ├── jobs/donnees.py              # lecture Silver (ou Kafka) + nettoyage commun
+    ├── jobs/produits_populaires.py  # Spark SQL
+    ├── jobs/recommandations_als.py  # MLlib ALS + évaluation
+    ├── jobs/regles_association.py   # MLlib FPGrowth
+    ├── jobs/verifier_gold.py        # affichage des tables Gold
+    ├── tests/                       # tests unitaires (jeu synthétique)
+    └── Dockerfile                   # image lakehouse + numpy (requis par pyspark.ml)
+```
+
+## Démarrage
+
+1. Copier la configuration : `cp .env.example .env`
+2. Télécharger les données dans `data/` :
+
+   | Jeu | Lien | Fichier |
+   |---|---|---|
+   | Retailrocket | https://www.kaggle.com/datasets/retailrocket/ecommerce-dataset | `events.csv` |
+   | Online Retail II (UCI) | https://archive.ics.uci.edu/dataset/502/online+retail+ii | `online_retail_II.xlsx` (ou converti en `online_retail_II.csv`, plus rapide) |
+
+3. Lancer la plateforme :
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+| Service | Adresse | Partie |
+|---|---|---|
+| Kafka (depuis la machine) | `localhost:9092` | 1 |
+| Kafka (depuis un conteneur) | `kafka:29092` | 1 |
+| Kafka UI | http://localhost:8090 | 1 |
+| MinIO API S3 | `http://minio:9000` (conteneurs), `localhost:9000` | 2 |
+| MinIO console | http://localhost:9001 (identifiants du `.env`) | 2 |
+
+---
+
+## Partie 1 : sources et ingestion Kafka (Mohamed LOUHABI)
+
+### Topics
+
+| Topic | Partitions | Clé | Contenu |
+|---|---|---|---|
+| `interactions` | 3 | `user_id` | interactions valides au format commun |
+| `interactions_rejets` | 1 | aucune | lignes invalides avec la raison du rejet |
+
+Les topics sont créés par `kafka-init` (création automatique désactivée), rétention 7 jours. La clé `user_id`
+garde tous les événements d'un client dans la même partition, donc dans l'ordre.
+
+### Format d'un message (`interactions`)
+
+```json
+{
+  "event_id": "5b0d8c7f0d3e4a1c9e2f7a61",
+  "source": "retailrocket",
+  "event_type": "addtocart",
+  "user_id": "rr_257597",
+  "item_id": "rr_355908",
+  "event_time": "2015-06-02T05:02:12Z",
+  "order_id": null,
+  "quantity": 1,
+  "price": null,
+  "country": null,
+  "ingested_at": "2026-12-01T18:30:04Z"
+}
+```
+
+| Champ | Description |
+|---|---|
+| `event_id` | hash de la ligne d'origine : la même ligne donne toujours le même id (clé d'upsert Hudi) |
+| `source` | `retailrocket` ou `online_retail` |
+| `event_type` | `view`, `addtocart` ou `purchase` (`transaction` de Retailrocket devient `purchase`) |
+| `user_id`, `item_id` | préfixés `rr_` ou `or_` pour éviter les collisions entre les deux jeux |
+| `event_time` | date de l'événement d'origine (UTC, ISO 8601) |
+| `order_id` | transaction Retailrocket ou facture Online Retail, achats seulement |
+| `quantity`, `price`, `country` | renseignés pour Online Retail II, `1` / `null` / `null` pour Retailrocket |
+| `ingested_at` | heure d'envoi par le producteur |
+
+Retailrocket contient des lignes identiques : elles donnent le même `event_id` et sont fusionnées par l'upsert Hudi.
+
+Lignes rejetées (topic `interactions_rejets`) : client absent, facture annulée (numéro commençant par `C`),
+quantité ou prix négatif ou nul, identifiant manquant, date illisible.
+
+### Rejeu du flux
+
+Chaque fichier est trié par date puis rejoué dans son propre thread. L'écart entre deux événements d'origine est
+divisé par `VITESSE`. Le producteur utilise `acks=all` et l'idempotence.
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `SOURCES` | `retailrocket,online_retail` | sources à rejouer |
+| `VITESSE` | `3600` | accélération du temps, `0` = sans attente |
+| `PAUSE_MAX` | `2` | attente maximale entre deux messages (s) |
+| `DEBIT_MAX` | `500` | messages par seconde et par source, `0` = sans limite |
+| `LIMITE` | `0` | lignes lues par fichier, `0` = tout |
+| `BOUCLE` | `false` | recommence le fichier une fois terminé |
+
+### Vérifier
+
+```bash
+docker compose logs -f producteur
+docker compose run --rm --no-deps producteur python verifier_flux.py --topic interactions --debut --nombre 20
+docker compose run --rm --no-deps producteur python verifier_flux.py --topic interactions_rejets --debut --nombre 5
+python -m pytest producteur/tests          # tests unitaires
+```
+
+---
+
+## Partie 2 : Data Lake et Lakehouse Hudi (Maryam OUBLAL)
+
+### Ce qui est en place
+
+- **MinIO** (stockage S3) avec trois buckets créés par `minio-init` : `bronze`, `silver`, `gold`.
+- **Image Spark** `lakehouse/` : Spark 3.5.10, Apache Hudi 1.0.2, connecteur S3A (hadoop-aws 3.3.4) et
+  connecteur Kafka, tous intégrés à l'image (aucun téléchargement au lancement).
+- **`jobs/commun.py`** partagé par tous les jobs Spark :
+  - `session()` : session Spark configurée pour MinIO et Hudi ;
+  - chemins des zones : `BRONZE_INTERACTIONS`, `SILVER_INTERACTIONS`, `chemin_gold(table)` ;
+  - `SCHEMA_INTERACTION` : schéma des messages Kafka, identique au format de la partie 1 ;
+  - `SCORES_IMPLICITES` : poids pour ALS (vue 1, panier 3, achat 5) ;
+  - `ecrire_hudi()` / `lire_hudi()` : écriture en upsert et lecture des tables Hudi (Copy-on-Write).
+
+| Zone | Emplacement | Contenu prévu |
+|---|---|---|
+| Bronze | `s3a://bronze/interactions` | messages Kafka bruts |
+| Silver | `s3a://silver/interactions` | table Hudi nettoyée, upsert sur `event_id` |
+| Gold | `s3a://gold/<table>` | recommandations, règles d'association, produits populaires |
+
+### Vérifier l'installation
+
+```bash
+docker compose up -d minio minio-init
+docker build -t il08-lakehouse lakehouse
+docker run --rm --network il08-reco-ecommerce_default il08-lakehouse
+```
+
+Le job écrit une petite table Hudi, fait un upsert, la relit et affiche `OK : MinIO + Hudi fonctionnent`.
+
+### Reste à faire
+
+- job Structured Streaming : topic `interactions` → Bronze → Silver (upsert Hudi), avec checkpoint dans MinIO ;
+- ajouter ce job comme service du `docker-compose.yml` (image `lakehouse/`) pour qu'il démarre avec la plateforme.
+
+---
+
+## Partie 3 : traitements Spark (Marouane DAGANA)
+
+Job batch `traitements/jobs/lancer_traitements.py` (service `spark-traitements`), exécuté dans une image
+construite à partir de l'image Spark de la partie 2. Il lit les interactions une seule fois, puis enchaîne trois
+étapes qui écrivent chacune dans la zone Gold avec `commun.ecrire_hudi()`. Aucun fichier des parties 1 et 2 n'est
+modifié : le job réutilise tel quel `lakehouse/jobs/commun.py`.
+
+### Données d'entrée
+
+| `SOURCE_INTERACTIONS` | Lecture |
+|---|---|
+| `auto` (défaut) | table Silver `s3a://silver/interactions` si elle existe, sinon tout le topic Kafka `interactions` |
+| `silver` | table Hudi Silver (partie 2) |
+| `kafka` | topic `interactions` relu du début à la fin (batch) : permet de tester sans la Silver |
+| `fichier:<chemin>` | fichier JSON lignes au format du topic (tests, démonstration hors ligne) |
+
+Quelle que soit la source, `donnees.nettoyer()` applique le même contrat : types (`event_time` en timestamp),
+événements `view` / `addtocart` / `purchase` uniquement, identifiants obligatoires, dédoublonnage sur
+`event_id`, ajout du score implicite (`commun.SCORES_IMPLICITES`).
+
+### Étapes et tables Gold
+
+| Étape | Technique | Table Gold (`s3a://gold/...`) | Clé | Contenu |
+|---|---|---|---|---|
+| `populaires` | Spark SQL | `produits_populaires` | `item_id` | vues, paniers, achats, clients, quantité, CA, taux de conversion, score, `rang`, `rang_source`, `rang_tendance` (7 derniers jours) |
+| | Spark SQL | `activite_quotidienne` | `cle` (source + jour) | événements, clients, produits, commandes, CA par jour |
+| `als` | MLlib ALS (implicite) | `recommandations_client` | `user_id` | top 10 `[(rang, item_id, score)]`, produits déjà achetés exclus |
+| `fpgrowth` | MLlib FPGrowth | `regles_association` | `regle_id` | antécédent ⇒ conséquent, support, confiance, lift |
+| | | `produits_associes` | `item_id` | 10 produits « souvent achetés avec » |
+| `als`, `fpgrowth` | | `metriques_modeles` | `run_id` | paramètres et métriques de chaque entraînement |
+
+Choix principaux :
+
+- **ALS** : note implicite = `log(1 + somme des poids)` du couple (client, produit). Un modèle est entraîné **par
+  source**, parce que les catalogues sont disjoints : un modèle unique pourrait proposer un produit Online Retail
+  à un client Retailrocket. Les clients avec moins de 2 produits et les produits avec moins de 2 clients sont
+  écartés (`ALS_MIN_PRODUITS_CLIENT`, `ALS_MIN_CLIENTS_PRODUIT`).
+- **Évaluation ALS** (`ALS_EVALUER=true`) : découpage 80/20, puis precision@10, recall@10, NDCG@10 et MAP@10 sur
+  2000 clients, comparés à la référence « produits les plus populaires ». Les résultats sont dans
+  `metriques_modeles`.
+- **FPGrowth** : un panier = les produits distincts d'une commande (`order_id`). Support minimal 1 % pour Online
+  Retail et 0,05 % pour Retailrocket, dont les paniers sont rares (`FP_SUPPORT_MIN_<SOURCE>`), avec au moins 3 paniers
+  par règle (`FP_MIN_PANIERS`) et une confiance minimale de 20 %. Les tables de règles sont réécrites en entier (`insert_overwrite_table`), si bien qu'une règle
+  qui n'est plus fréquente disparaît.
+- Les recommandations sont mises à jour en upsert sur `user_id` : chaque client garde sa dernière liste.
+
+### Lancer
+
+```bash
+docker compose up -d                                        # plateforme + producteur (partie 1)
+docker compose run --rm --build spark-traitements           # toutes les étapes (--build après une modification du code)
+docker compose run --rm spark-traitements populaires als    # étapes choisies
+docker compose run --rm spark-traitements --source kafka    # forcer la lecture de Kafka
+docker compose run --rm --entrypoint spark-submit spark-traitements \
+    traitements/jobs/verifier_gold.py --client or_12346 --produit or_85123A   # contrôle des tables Gold
+docker run --rm --entrypoint python3 il08-traitements \
+    -m unittest discover -s traitements/tests -v            # tests (jeu synthétique, sans Kafka ni MinIO)
+```
+
+Le service a le profil `traitements` : il ne démarre pas avec `docker compose up` mais à la demande (ou depuis
+le DAG Airflow de la partie 4). Le code de sortie vaut 1 en cas d'échec.
+
+Image : `traitements/Dockerfile` part de l'image `lakehouse/` de la partie 2, sans la modifier, et y ajoute
+`numpy`, dont `pyspark.ml` (ALS, FPGrowth) a besoin et qui manque dans l'image de base. Le service `lakehouse-image`
+sert seulement à construire cette image de base pour Compose : au `up`, il s'arrête aussitôt.
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `SPARK_DRIVER_MEMORY` | `3g` | mémoire du job Spark |
+| `ALS_RANG`, `ALS_ITERATIONS`, `ALS_REGULARISATION`, `ALS_ALPHA` | `20`, `10`, `0.1`, `10` | hyperparamètres ALS |
+| `ALS_TOP_K` | `10` | recommandations par client |
+| `ALS_EXCLURE` | `achats` | `achats`, `tout` (vus ou achetés) ou `rien` |
+| `FP_CONFIANCE_MIN`, `FP_LIFT_MIN`, `FP_REGLES_MAX`, `FP_MIN_PANIERS` | `0.2`, `1.0`, `5000`, `3` | filtres des règles |
+| `POP_JOURS_TENDANCE` | `7` | fenêtre du score de tendance |
+
+## Partie 4 : Airflow et tableau de bord (à venir)
+
+DAG quotidien `reco_quotidien` (contrôle qualité, produits populaires, réentraînement ALS et FPGrowth) et
+application Streamlit connectée à la zone Gold.
+
+## Livrables
+
+| Livrable | Échéance |
+|---|---|
+| Cahier des charges (PDF) | début du projet |
+| Code source (ce dépôt) | dernière séance de TP |
+| Rapport final (PDF) | dernière séance de TP |
+| Support de présentation | dernière séance de TP |
