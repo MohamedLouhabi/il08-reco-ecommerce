@@ -31,7 +31,7 @@ faits ensemble).
 
 | Étudiant | Partie | Membre | Dossier | État |
 |---|---|---|---|---|
-| 1 | Sources de données et ingestion Kafka | Mohamed LOUHABI | `producteur/`, services `kafka`, `kafka-init`, `kafka-ui`, `producteur` | Terminé |
+| 1 | Sources de données et ingestion Kafka | Mohamed LOUHABI | `producteur/`, services `zookeeper`, `kafka`, `kafka-init`, `kafka-ui`, `producteur-retailrocket`, `producteur-online-retail` | Terminé |
 | 2 | Data Lake et Lakehouse Hudi | Maryam OUBLAL | `lakehouse/`, services `minio`, `minio-init` | En cours : MinIO et image Spark/Hudi prêts, job Kafka → Bronze → Silver à faire |
 | 3 | Traitements Spark (SQL, DataFrames, MLlib) | Marouane DAGANA | `traitements/`, service `spark-traitements` | Terminé : produits populaires, ALS, FPGrowth → Gold |
 | 4 | Orchestration Airflow et tableau de bord | à compléter | à venir | À faire |
@@ -50,10 +50,10 @@ il08-reco-ecommerce/
 ├── docker-compose.yml        # toute la plateforme
 ├── .env.example              # variables à copier dans .env
 ├── data/                     # jeux de données (non versionnés, voir plus bas)
-├── producteur/               # partie 1 : rejeu des données vers Kafka
-│   ├── producteur.py
+├── producteur/               # partie 1 : rejeu des données vers Kafka (kafka-python)
+│   ├── producteur.py         # un producer par source (variable SOURCE)
 │   ├── sources.py            # conversion vers le format commun + rejets
-│   ├── verifier_flux.py      # consommateur de contrôle
+│   ├── verifier_flux.py      # consumer de contrôle
 │   ├── tests/
 │   └── Dockerfile
 ├── lakehouse/                # partie 2 : image Spark 3.5 + Hudi + S3A + Kafka
@@ -100,15 +100,24 @@ il08-reco-ecommerce/
 
 ## Partie 1 : sources et ingestion Kafka (Mohamed LOUHABI)
 
+### Services
+
+Même installation que dans le cours (chapitre 10) : ZooKeeper, un broker `cp-kafka` 7.5.0 et Kafka UI.
+Comme dans l'exemple « Kafka comme couche d'ingestion multi-sources », chaque source a **son propre producer** :
+`producteur-retailrocket` et `producteur-online-retail` lancent le même script `producteur.py` avec une variable
+`SOURCE` différente. Les deux écrivent dans le même topic `interactions`.
+
 ### Topics
+
+Créés par `kafka-init` avec la commande du cours (`kafka-topics --create ... --partitions 3 --replication-factor 1`) ;
+la création automatique est désactivée. Rétention : 7 jours.
 
 | Topic | Partitions | Clé | Contenu |
 |---|---|---|---|
 | `interactions` | 3 | `user_id` | interactions valides au format commun |
-| `interactions_rejets` | 1 | aucune | lignes invalides avec la raison du rejet |
+| `interactions_rejets` | 1 | source | lignes invalides avec la raison du rejet |
 
-Les topics sont créés par `kafka-init` (création automatique désactivée), rétention 7 jours. La clé `user_id`
-garde tous les événements d'un client dans la même partition, donc dans l'ordre.
+La clé `user_id` envoie tous les événements d'un client dans la même partition : leur ordre (offsets) est conservé.
 
 ### Format d'un message (`interactions`)
 
@@ -137,7 +146,7 @@ garde tous les événements d'un client dans la même partition, donc dans l'ord
 | `event_time` | date de l'événement d'origine (UTC, ISO 8601) |
 | `order_id` | transaction Retailrocket ou facture Online Retail, achats seulement |
 | `quantity`, `price`, `country` | renseignés pour Online Retail II, `1` / `null` / `null` pour Retailrocket |
-| `ingested_at` | heure d'envoi par le producteur |
+| `ingested_at` | heure d'envoi par le producer |
 
 Retailrocket contient des lignes identiques : elles donnent le même `event_id` et sont fusionnées par l'upsert Hudi.
 
@@ -146,26 +155,29 @@ quantité ou prix négatif ou nul, identifiant manquant, date illisible.
 
 ### Rejeu du flux
 
-Chaque fichier est trié par date puis rejoué dans son propre thread. L'écart entre deux événements d'origine est
-divisé par `VITESSE`. Le producteur utilise `acks=all` et l'idempotence.
+Le producer (`KafkaProducer` de kafka-python, `acks="all"`) lit le fichier trié par date et envoie les lignes une
+par une. Entre deux messages il attend l'écart réel entre les deux événements divisé par `VITESSE`
+(au plus `PAUSE_MAX` secondes), ce qui imite un flux réel.
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `SOURCES` | `retailrocket,online_retail` | sources à rejouer |
 | `VITESSE` | `3600` | accélération du temps, `0` = sans attente |
 | `PAUSE_MAX` | `2` | attente maximale entre deux messages (s) |
-| `DEBIT_MAX` | `500` | messages par seconde et par source, `0` = sans limite |
 | `LIMITE` | `0` | lignes lues par fichier, `0` = tout |
-| `BOUCLE` | `false` | recommence le fichier une fois terminé |
 
 ### Vérifier
 
 ```bash
-docker compose logs -f producteur
-docker compose run --rm --no-deps producteur python verifier_flux.py --topic interactions --debut --nombre 20
-docker compose run --rm --no-deps producteur python verifier_flux.py --topic interactions_rejets --debut --nombre 5
+docker compose logs -f producteur-retailrocket
+# commandes du cours, dans le conteneur kafka
+docker exec -it kafka kafka-topics --describe --bootstrap-server kafka:29092
+docker exec -it kafka kafka-console-consumer --topic interactions --from-beginning --bootstrap-server kafka:29092
+# consumer Python (partition, offset, clé de chaque message)
+docker compose run --rm --no-deps producteur-retailrocket python verifier_flux.py --bootstrap kafka:29092 --topic interactions --debut --nombre 20
 python -m pytest producteur/tests          # tests unitaires
 ```
+
+Kafka UI : http://localhost:8090 → Topics → `interactions` → Messages.
 
 ---
 
