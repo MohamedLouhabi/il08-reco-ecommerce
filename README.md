@@ -32,7 +32,7 @@ faits ensemble).
 | Étudiant | Partie | Membre | Dossier | État |
 |---|---|---|---|---|
 | 1 | Sources de données et ingestion Kafka | Mohamed LOUHABI | `producteur/`, services `zookeeper`, `kafka`, `kafka-init`, `kafka-ui`, `producteur-retailrocket`, `producteur-online-retail` | Terminé |
-| 2 | Data Lake et Lakehouse Hudi | Maryam OUBLAL | `lakehouse/`, services `minio`, `minio-init` | En cours : MinIO et image Spark/Hudi prêts, job Kafka → Bronze → Silver à faire |
+| 2 | Data Lake et Lakehouse Hudi | Maryam OUBLAL | `lakehouse/`, services `minio`, `minio-init`, `spark-bronze`, `spark-silver`, `spark-gold` | Terminé : Kafka → Bronze → Silver (Hudi) → Gold |
 | 3 | Traitements Spark (SQL, DataFrames, MLlib) | Marouane DAGANA | `traitements/`, service `spark-traitements` | Terminé : produits populaires, ALS, FPGrowth → Gold |
 | 4 | Orchestration Airflow et tableau de bord | à compléter | à venir | À faire |
 
@@ -57,8 +57,14 @@ il08-reco-ecommerce/
 │   ├── tests/
 │   └── Dockerfile
 ├── lakehouse/                # partie 2 : image Spark 3.5 + Hudi + S3A + Kafka
-│   ├── jobs/commun.py        # session Spark, chemins des zones, schéma, fonctions Hudi
+│   ├── jobs/commun.py              # session Spark, chemins des zones, schéma, fonctions Hudi
+│   ├── jobs/kafka_vers_bronze.py   # Structured Streaming : topics Kafka -> Bronze
+│   ├── jobs/bronze_vers_silver.py  # nettoyage, quarantaine, upsert Hudi -> Silver
+│   ├── jobs/silver_vers_gold.py    # tables Gold d'entrée du ML (scores, paniers)
+│   ├── jobs/explorer_hudi.py       # démo : état, timeline, incrémental, time travel
 │   ├── jobs/verifier_installation.py
+│   ├── tests/                      # tests unitaires du nettoyage et de Gold
+│   ├── GUIDE_PARTIE2.md            # guide détaillé de la partie 2
 │   ├── conf/
 │   └── Dockerfile
 └── traitements/              # partie 3 : Spark SQL + MLlib, écriture de la zone Gold
@@ -95,6 +101,8 @@ il08-reco-ecommerce/
 | Kafka UI | http://localhost:8090 | 1 |
 | MinIO API S3 | `http://minio:9000` (conteneurs), `localhost:9000` | 2 |
 | MinIO console | http://localhost:9001 (identifiants du `.env`) | 2 |
+| Spark UI du job Bronze | http://localhost:4040 | 2 |
+| Spark UI du job Silver | http://localhost:4041 | 2 |
 
 ---
 
@@ -183,38 +191,56 @@ Kafka UI : http://localhost:8090 → Topics → `interactions` → Messages.
 
 ## Partie 2 : Data Lake et Lakehouse Hudi (Maryam OUBLAL)
 
-### Ce qui est en place
+Le flux du topic `interactions` est rangé dans le lac MinIO en trois zones. Guide détaillé :
+[`lakehouse/GUIDE_PARTIE2.md`](lakehouse/GUIDE_PARTIE2.md).
 
-- **MinIO** (stockage S3) avec trois buckets créés par `minio-init` : `bronze`, `silver`, `gold`.
-- **Image Spark** `lakehouse/` : Spark 3.5.10, Apache Hudi 1.0.2, connecteur S3A (hadoop-aws 3.3.4) et
-  connecteur Kafka, tous intégrés à l'image (aucun téléchargement au lancement).
-- **`jobs/commun.py`** partagé par tous les jobs Spark :
-  - `session()` : session Spark configurée pour MinIO et Hudi ;
-  - chemins des zones : `BRONZE_INTERACTIONS`, `SILVER_INTERACTIONS`, `chemin_gold(table)` ;
-  - `SCHEMA_INTERACTION` : schéma des messages Kafka, identique au format de la partie 1 ;
-  - `SCORES_IMPLICITES` : poids pour ALS (vue 1, panier 3, achat 5) ;
-  - `ecrire_hudi()` / `lire_hudi()` : écriture en upsert et lecture des tables Hudi (Copy-on-Write).
-
-| Zone | Emplacement | Contenu prévu |
-|---|---|---|
-| Bronze | `s3a://bronze/interactions` | messages Kafka bruts |
-| Silver | `s3a://silver/interactions` | table Hudi nettoyée, upsert sur `event_id` |
-| Gold | `s3a://gold/<table>` | recommandations, règles d'association, produits populaires |
-
-### Vérifier l'installation
-
-```bash
-docker compose up -d minio minio-init
-docker build -t il08-lakehouse lakehouse
-docker run --rm --network il08-reco-ecommerce_default il08-lakehouse
+```
+Kafka « interactions » --(Structured Streaming)--> BRONZE  s3a://bronze/interactions
+                                                   Parquet : message JSON brut + métadonnées Kafka
+                       --(Structured Streaming, foreachBatch + upsert Hudi)--> SILVER  s3a://silver/interactions
+                                                   table Hudi COW, clé event_id, partition event_month
+                                                   lignes invalides -> s3a://silver/_quarantaine
+                       --(job batch, lancé par Airflow)--> GOLD  s3a://gold/<table>
 ```
 
-Le job écrit une petite table Hudi, fait un upsert, la relit et affiche `OK : MinIO + Hudi fonctionnent`.
+### Services
 
-### Reste à faire
+| Service | Job | Démarrage |
+|---|---|---|
+| `minio`, `minio-init` | stockage S3, création des buckets `bronze`, `silver`, `gold` | `up` |
+| `spark-bronze` | `kafka_vers_bronze.py` : topics `interactions` et `interactions_rejets` → Bronze, toutes les 30 s | `up` (streaming continu) |
+| `spark-silver` | `bronze_vers_silver.py` : nettoyage, quarantaine, dédoublonnage, upsert Hudi → Silver, toutes les minutes | `up` (streaming continu) |
+| `spark-gold` | `silver_vers_gold.py` : `scores_utilisateur_produit` (entrée ALS) et `paniers` (entrée FPGrowth) | à la demande ou Airflow (profil `batch`) |
 
-- job Structured Streaming : topic `interactions` → Bronze → Silver (upsert Hudi), avec checkpoint dans MinIO ;
-- ajouter ce job comme service du `docker-compose.yml` (image `lakehouse/`) pour qu'il démarre avec la plateforme.
+Toutes les images Spark partagent `lakehouse/` : Spark 3.5.10, Apache Hudi 1.0.2, connecteur S3A et connecteur Kafka.
+`jobs/commun.py` regroupe la session Spark, les chemins des zones, le schéma du topic (`SCHEMA_INTERACTION`), les
+scores implicites (vue 1, panier 3, achat 5) et les fonctions `ecrire_hudi()` / `lire_hudi()`.
+
+### Choix techniques
+
+- **Bronze en Parquet** : la valeur JSON du message est gardée telle quelle (colonne `valeur_brute`) avec le topic,
+  la partition, l'offset et l'horodatage Kafka. Silver peut toujours être reconstruite depuis Bronze.
+- **Checkpoints dans MinIO** : après un arrêt, chaque job streaming reprend là où il s'était arrêté.
+- **Silver en Hudi Copy-on-Write** : clé `event_id`, precombine `ingested_at`. Un message reçu deux fois donne une
+  seule ligne (upsert). Partition par mois (`event_month`) pour éviter les petits fichiers.
+- **Quarantaine** : une ligne invalide n'est pas perdue, elle est stockée avec la raison du rejet.
+- **Gold en upsert Hudi** : chaque calcul crée un commit ; la timeline Hudi permet le time travel.
+
+### Lancer et vérifier
+
+```bash
+docker compose up -d --build                  # spark-bronze et spark-silver démarrent avec la plateforme
+docker compose logs -f spark-silver           # « lot N : X interactions upsertées dans Silver, Y en quarantaine »
+docker compose run --rm spark-gold            # zone Gold (partie 2)
+docker compose run --rm --no-deps spark-gold spark-submit jobs/explorer_hudi.py etat          # volumes + doublons
+docker compose run --rm --no-deps spark-gold spark-submit jobs/explorer_hudi.py commits       # timeline Hudi
+docker compose run --rm --no-deps spark-gold spark-submit jobs/explorer_hudi.py demo-upsert   # démo d'upsert
+docker compose run --rm --no-deps spark-silver python3 -m pytest -q tests                     # 11 tests
+```
+
+Preuve de non-duplication : relancer un producteur sur les mêmes lignes
+(`docker compose up -d --force-recreate producteur-retailrocket`) : Bronze reçoit les messages une seconde fois,
+mais le nombre de lignes de Silver ne change pas.
 
 ---
 
