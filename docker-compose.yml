@@ -267,8 +267,131 @@ services:
       FP_CONFIANCE_MIN: ${FP_CONFIANCE_MIN:-0.2}
     restart: "no"
 
+  # ------------------------------------------------------------------
+  # Partie 4 : orchestration Airflow (DAG quotidien) et tableau de bord Streamlit
+  # ------------------------------------------------------------------
+
+  airflow-postgres:
+    # base de métadonnées d'Airflow (état des DAG et des tâches, historique, XCom)
+    image: postgres:16
+    container_name: airflow-postgres
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  airflow-init:
+    # crée les tables de la base de métadonnées et le compte administrateur, puis s'arrête
+    build:
+      context: ./orchestration
+      additional_contexts:
+        lakehouse: service:lakehouse-image   # Spark + Hudi + S3A copiés depuis l'image de la partie 2
+    image: il08-airflow
+    container_name: airflow-init
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      lakehouse-image:
+        condition: service_completed_successfully
+    environment: &env-airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-il08-cle-de-developpement}
+      AIRFLOW__WEBSERVER__WORKERS: 2
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: ${AIRFLOW_FUSEAU:-Africa/Casablanca}
+      # connexion utilisée par SparkSubmitOperator : Spark en mode local dans le conteneur
+      AIRFLOW_CONN_SPARK_LOCAL: '{"conn_type": "spark", "host": "local[*]"}'
+      # variables lues par les jobs Spark (mêmes noms que dans les parties 2 et 3)
+      S3_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      KAFKA_BOOTSTRAP: kafka:29092
+      TOPIC_INTERACTIONS: ${TOPIC_INTERACTIONS:-interactions}
+      SPARK_DRIVER_MEMORY: ${AIRFLOW_SPARK_MEMOIRE:-2g}
+      CONTROLE_FENETRE_HEURES: ${CONTROLE_FENETRE_HEURES:-24}
+      ALS_RANG: ${ALS_RANG:-20}
+      ALS_ITERATIONS: ${ALS_ITERATIONS:-10}
+      ALS_MIN_PRODUITS_CLIENT: ${ALS_MIN_PRODUITS_CLIENT:-2}
+      ALS_EVALUER: ${ALS_EVALUER:-true}
+      FP_CONFIANCE_MIN: ${FP_CONFIANCE_MIN:-0.2}
+      _AIRFLOW_ADMIN: ${AIRFLOW_ADMIN:-admin}
+      _AIRFLOW_MOT_DE_PASSE: ${AIRFLOW_MOT_DE_PASSE:-admin}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        airflow db migrate
+        airflow users create --username "$$_AIRFLOW_ADMIN" --password "$$_AIRFLOW_MOT_DE_PASSE" \
+          --firstname Admin --lastname IL08 --role Admin --email admin@example.com || true
+    restart: "no"
+
+  airflow-webserver:
+    # interface web d'Airflow : http://localhost:8088 (identifiants du .env)
+    image: il08-airflow
+    pull_policy: never       # image construite par airflow-init
+    container_name: airflow_webserver
+    command: webserver
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment: *env-airflow
+    ports:
+      - "8088:8080"
+    volumes: &volumes-airflow
+      - ./orchestration/dags:/opt/airflow/dags:ro
+      - ./orchestration/jobs:/opt/airflow/jobs/orchestration:ro
+      - ./lakehouse/jobs:/opt/airflow/jobs/lakehouse:ro
+      - ./traitements/jobs:/opt/airflow/jobs/traitements:ro
+      - ./orchestration/tests:/opt/airflow/tests:ro
+      - airflow-logs:/opt/airflow/logs
+    restart: on-failure
+
+  airflow-scheduler:
+    # planifie les DAG ; avec LocalExecutor, il exécute aussi les tâches (donc les jobs Spark)
+    image: il08-airflow
+    pull_policy: never
+    container_name: airflow_scheduler
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    environment: *env-airflow
+    volumes: *volumes-airflow
+    restart: on-failure
+
+  dashboard:
+    # tableau de bord Streamlit : http://localhost:8501
+    build: ./dashboard
+    image: il08-dashboard
+    container_name: dashboard
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      S3_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      DATA_DIR: /data
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/data:ro        # descriptions des produits Online Retail (facultatif)
+    restart: on-failure
+
 volumes:
   zookeeper-data:
   zookeeper-log:
   kafka-donnees:
   minio-data:
+  airflow-postgres:
+  airflow-logs:
