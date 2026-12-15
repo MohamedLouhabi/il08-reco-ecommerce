@@ -34,7 +34,7 @@ faits ensemble).
 | 1 | Sources de données et ingestion Kafka | Mohamed LOUHABI | `producteur/`, services `zookeeper`, `kafka`, `kafka-init`, `kafka-ui`, `producteur-retailrocket`, `producteur-online-retail` | Terminé |
 | 2 | Data Lake et Lakehouse Hudi | Maryam OUBLAL | `lakehouse/`, services `minio`, `minio-init`, `spark-bronze`, `spark-silver`, `spark-gold` | Terminé : Kafka → Bronze → Silver (Hudi) → Gold |
 | 3 | Traitements Spark (SQL, DataFrames, MLlib) | Marouane DAGANA | `traitements/`, service `spark-traitements` | Terminé : produits populaires, ALS, FPGrowth → Gold |
-| 4 | Orchestration Airflow et tableau de bord | Mohamed LOUHABI | `orchestration/`, `dashboard/`, services `airflow-postgres`, `airflow-init`, `airflow-webserver`, `airflow-scheduler`, `dashboard` | Terminé : DAG quotidien + maintenance Hudi, tableau de bord Streamlit |
+| 4 | Orchestration Airflow et tableau de bord | - | `orchestration/`, `dashboard/`, services `airflow-postgres`, `airflow-init`, `airflow-webserver`, `airflow-scheduler`, `dashboard` | Terminé : DAG quotidien + maintenance Hudi, tableau de bord Streamlit |
 
 Règles de travail en groupe :
 
