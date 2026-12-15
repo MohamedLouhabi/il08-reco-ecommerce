@@ -53,8 +53,6 @@ il08-reco-ecommerce/
 ├── producteur/               # partie 1 : rejeu des données vers Kafka (kafka-python)
 │   ├── producteur.py         # un producer par source (variable SOURCE)
 │   ├── sources.py            # conversion vers le format commun + rejets
-│   ├── verifier_flux.py      # consumer de contrôle
-│   ├── tests/
 │   └── Dockerfile
 ├── lakehouse/                # partie 2 : image Spark 3.5 + Hudi + S3A + Kafka
 │   ├── jobs/commun.py              # session Spark, chemins des zones, schéma, fonctions Hudi
@@ -193,9 +191,6 @@ docker compose logs -f producteur-retailrocket
 # commandes du cours, dans le conteneur kafka
 docker exec -it kafka kafka-topics --describe --bootstrap-server kafka:29092
 docker exec -it kafka kafka-console-consumer --topic interactions --from-beginning --bootstrap-server kafka:29092
-# consumer Python (partition, offset, clé de chaque message)
-docker compose run --rm --no-deps producteur-retailrocket python verifier_flux.py --bootstrap kafka:29092 --topic interactions --debut --nombre 20
-python -m pytest producteur/tests          # tests unitaires
 ```
 
 Kafka UI : http://localhost:8090 → Topics → `interactions` → Messages.
