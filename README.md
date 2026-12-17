@@ -43,7 +43,7 @@ la plateforme produit des **recommandations par client** (ALS) et des règles **
 | 1. Sources et ingestion Kafka | Mohamed LOUHABI | [docs/partie1_kafka.md](docs/partie1_kafka.md) |
 | 2. Data Lake et Lakehouse Hudi | Maryam OUBLAL | [docs/partie2_lakehouse.md](docs/partie2_lakehouse.md) |
 | 3. Traitements Spark (SQL, MLlib) | Marouane DAGANA | [docs/partie3_traitements.md](docs/partie3_traitements.md) |
-| 4. Orchestration Airflow et tableau de bord | - | [docs/partie4_airflow_dashboard.md](docs/partie4_airflow_dashboard.md) |
+| 4. Orchestration Airflow et tableau de bord | Mohamed LOUHABI | [docs/partie4_airflow_dashboard.md](docs/partie4_airflow_dashboard.md) |
 
 ## Démarrage
 
