@@ -1,5 +1,6 @@
 # données téléchargées (trop lourdes pour Git)
 data/*
+data.zip
 
 .env
 __pycache__/
